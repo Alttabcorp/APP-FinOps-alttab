@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   aplicarValoresDoMesAnterior,
   clonarItensParaNovoMes,
+  diffContasFixas,
+  planejarSyncContasFixas,
   tiposCopiaValidos,
   TIPOS_COPIA_PADRAO,
   type ItemClonavel,
@@ -91,5 +93,81 @@ describe("sobra do mês anterior", () => {
     ];
     const novo = clonarItensParaNovoMes(origem, ["SALDO"]);
     expect(novo.map((i) => i.nome)).toEqual(["Salário"]);
+  });
+});
+
+describe("planejarSyncContasFixas", () => {
+  it("cria conta que falta e preenche valor zerado, casando acento", () => {
+    const destino = [
+      item({ tipo: "CONTA", nome: "Internet", valor: 78 }),
+      item({ tipo: "CONTA", nome: "Água", valor: 0 }),
+      item({ tipo: "CONTA", nome: "Energia", valor: 0 }),
+      item({ tipo: "EXTRA_MES", nome: "Pizza", valor: 57 }),
+    ];
+    const origem = [
+      item({ tipo: "CONTA", nome: "Internet", valor: 78 }),
+      item({ tipo: "CONTA", nome: "Agua", valor: 55 }),
+      item({ tipo: "CONTA", nome: "Energia", valor: 190.54 }),
+      item({ tipo: "CONTA", nome: "Aluguel", valor: 613.78 }),
+    ];
+
+    expect(planejarSyncContasFixas(destino, origem)).toEqual([
+      { acao: "atualizarValor", nomeDestino: "Água", valor: 55 },
+      { acao: "atualizarValor", nomeDestino: "Energia", valor: 190.54 },
+      { acao: "criar", nome: "Aluguel", valor: 613.78 },
+    ]);
+  });
+
+  it("não sobrescreve valor que já foi preenchido", () => {
+    const patches = planejarSyncContasFixas(
+      [item({ tipo: "CONTA", nome: "Energia", valor: 200 })],
+      [item({ tipo: "CONTA", nome: "Energia", valor: 190 })],
+    );
+    expect(patches).toEqual([]);
+  });
+
+  it("não remove conta que só existe no destino", () => {
+    const patches = planejarSyncContasFixas(
+      [
+        item({ tipo: "CONTA", nome: "Internet", valor: 78 }),
+        item({ tipo: "CONTA", nome: "Nova do mês", valor: 40 }),
+      ],
+      [item({ tipo: "CONTA", nome: "Internet", valor: 78 })],
+    );
+    expect(patches).toEqual([]);
+  });
+});
+
+describe("diffContasFixas", () => {
+  it("detecta inclusão e exclusão pelo nome (com acento)", () => {
+    expect(
+      diffContasFixas(
+        [
+          { nome: "Internet", valor: 78 },
+          { nome: "Agua", valor: 55 },
+        ],
+        [
+          { nome: "Internet", valor: 78 },
+          { nome: "Água", valor: 55 },
+          { nome: "Aluguel", valor: 600 },
+        ],
+      ),
+    ).toEqual({
+      adicionadas: [{ nome: "Aluguel", valor: 600 }],
+      removidas: [],
+    });
+
+    expect(
+      diffContasFixas(
+        [
+          { nome: "Internet", valor: 78 },
+          { nome: "Aluguel", valor: 600 },
+        ],
+        [{ nome: "Internet", valor: 78 }],
+      ),
+    ).toEqual({
+      adicionadas: [],
+      removidas: [{ nome: "Aluguel", valor: 600 }],
+    });
   });
 });

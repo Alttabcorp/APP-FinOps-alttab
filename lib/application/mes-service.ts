@@ -13,9 +13,13 @@ import { avancarCompetencia, formatarNomeMes, isCompetencia } from "@/lib/domain
 import {
   aplicarValoresDoMesAnterior,
   clonarItensParaNovoMes,
+  diffContasFixas,
+  nomeChave,
+  planejarSyncContasFixas,
   PREFIXO_SOBRA,
   tiposCopiaValidos,
   TIPOS_COPIA_PADRAO,
+  type ContaFixaResumo,
   type ItemClonavel,
 } from "@/lib/domain/financeiro/copiar-mes";
 import { listarComprasCartao, listarRecorrentesCartao } from "@/lib/application/cartao-service";
@@ -141,13 +145,76 @@ export const obterOuCriarMes = async (competencia: string): Promise<MesComItens>
   return (await sincronizarFolhaDoMes(criado.id, { incluirNovasRendas: true })) ?? criado;
 };
 
+/** Contas fixas do mês anterior entram no mês aberto (faltando ou com valor zerado). */
+const sincronizarContasFixasDoMes = async (mesId: string): Promise<MesComItens | null> => {
+  const mes = await prisma.mesFinanceiro.findUnique({
+    where: { id: mesId },
+    include: incluirItens,
+  });
+  if (!mes || mes.fechado) return mes;
+
+  const anterior = await prisma.mesFinanceiro.findFirst({
+    where: { competencia: { lt: mes.competencia } },
+    orderBy: { competencia: "desc" },
+    include: incluirItens,
+  });
+  if (!anterior) return mes;
+
+  const paraItem = (item: MesComItens["itens"][number]): ItemClonavel => ({
+    tipo: item.tipo,
+    nome: item.nome,
+    valor: Number(item.valor),
+    papel: item.papel,
+    ordem: item.ordem,
+    pago: item.pago,
+    fonteRendaId: item.fonteRendaId,
+    contaAnualId: item.contaAnualId,
+  });
+
+  const patches = planejarSyncContasFixas(mes.itens.map(paraItem), anterior.itens.map(paraItem));
+  if (patches.length === 0) return mes;
+
+  await prisma.$transaction(async (tx) => {
+    for (const patch of patches) {
+      if (patch.acao === "atualizarValor") {
+        await tx.itemFinanceiro.updateMany({
+          where: { mesId, tipo: "CONTA", nome: patch.nomeDestino },
+          data: { valor: patch.valor },
+        });
+        continue;
+      }
+      const ultimo = await tx.itemFinanceiro.aggregate({
+        where: { mesId },
+        _max: { ordem: true },
+      });
+      await tx.itemFinanceiro.create({
+        data: {
+          mesId,
+          tipo: "CONTA",
+          nome: patch.nome,
+          valor: patch.valor,
+          pago: false,
+          ordem: (ultimo._max.ordem ?? -1) + 1,
+        },
+      });
+    }
+  });
+
+  return prisma.mesFinanceiro.findUnique({
+    where: { id: mesId },
+    include: incluirItens,
+  });
+};
+
 const sincronizarFolhaDoMes = async (
   mesId: string,
   opcoes: { incluirNovasRendas?: boolean } = {},
 ) => {
   const comRendas = await sincronizarRendasDoMes(mesId, { incluirNovas: opcoes.incluirNovasRendas });
   if (!comRendas) return comRendas;
-  return sincronizarContasAnuaisDoMes(comRendas.id);
+  const comAnuais = await sincronizarContasAnuaisDoMes(comRendas.id);
+  if (!comAnuais) return comAnuais;
+  return sincronizarContasFixasDoMes(comAnuais.id);
 };
 
 const garantirMesAberto = (mes: { fechado: boolean }) => {
@@ -261,6 +328,54 @@ export const confirmarSobraAnterior = async (competencia: string, valor: number)
   });
 };
 
+/** Conta fixa entra/sai nos meses seguintes abertos — não mexe no passado. */
+const cascatearContasFixasParaFrente = async (
+  tx: Prisma.TransactionClient,
+  competencia: string,
+  adicionadas: ContaFixaResumo[],
+  removidas: ContaFixaResumo[],
+) => {
+  if (adicionadas.length === 0 && removidas.length === 0) return;
+
+  const futuros = await tx.mesFinanceiro.findMany({
+    where: { competencia: { gt: competencia }, fechado: false },
+    include: { itens: { where: { tipo: "CONTA" }, orderBy: { ordem: "asc" } } },
+    orderBy: { competencia: "asc" },
+  });
+
+  for (const futuro of futuros) {
+    const chavesAtuais = new Set(futuro.itens.map((item) => nomeChave(item.nome)));
+
+    for (const rem of removidas) {
+      const chave = nomeChave(rem.nome);
+      const ids = futuro.itens.filter((item) => nomeChave(item.nome) === chave).map((item) => item.id);
+      if (ids.length === 0) continue;
+      await tx.itemFinanceiro.deleteMany({ where: { id: { in: ids } } });
+      chavesAtuais.delete(chave);
+    }
+
+    for (const add of adicionadas) {
+      const chave = nomeChave(add.nome);
+      if (chavesAtuais.has(chave)) continue;
+      const ultimo = await tx.itemFinanceiro.aggregate({
+        where: { mesId: futuro.id },
+        _max: { ordem: true },
+      });
+      await tx.itemFinanceiro.create({
+        data: {
+          mesId: futuro.id,
+          tipo: "CONTA",
+          nome: add.nome,
+          valor: add.valor,
+          pago: false,
+          ordem: (ultimo._max.ordem ?? -1) + 1,
+        },
+      });
+      chavesAtuais.add(chave);
+    }
+  }
+};
+
 export const salvarMes = async (payload: MesDTO): Promise<MesComItens> => {
   if (!isCompetencia(payload.competencia)) {
     throw new Error("Competência inválida. Use o formato AAAA-MM.");
@@ -269,8 +384,21 @@ export const salvarMes = async (payload: MesDTO): Promise<MesComItens> => {
   return prisma.$transaction(async (tx) => {
     const existente = await tx.mesFinanceiro.findUnique({
       where: { competencia: payload.competencia },
+      include: { itens: { where: { tipo: "CONTA" } } },
     });
     if (existente) garantirMesAberto(existente);
+
+    const contasAntes: ContaFixaResumo[] = (existente?.itens ?? []).map((item) => ({
+      nome: item.nome,
+      valor: Number(item.valor),
+    }));
+    const contasDepois: ContaFixaResumo[] = payload.itens
+      .filter((item) => item.tipo === "CONTA")
+      .map((item) => ({
+        nome: item.nome.trim() || "Sem nome",
+        valor: Number(item.valor) || 0,
+      }));
+    const { adicionadas, removidas } = diffContasFixas(contasAntes, contasDepois);
 
     const mes = await tx.mesFinanceiro.upsert({
       where: { competencia: payload.competencia },
@@ -332,6 +460,8 @@ export const salvarMes = async (payload: MesDTO): Promise<MesComItens> => {
         })),
       });
     }
+
+    await cascatearContasFixasParaFrente(tx, payload.competencia, adicionadas, removidas);
 
     return tx.mesFinanceiro.findUniqueOrThrow({
       where: { id: mes.id },

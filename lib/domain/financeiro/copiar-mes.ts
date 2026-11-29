@@ -26,7 +26,92 @@ export const GRUPOS_COPIA: { tipo: TipoItem; rotulo: string; detalhe: string }[]
   { tipo: "EXTRA_MES", rotulo: "Extra do mês", detalhe: "Gás, ração, água mineral e o que não se repete." },
 ];
 
-const nomeChave = (nome: string) => nome.toLowerCase().trim();
+/** Compara nomes ignorando maiúscula, espaço e acento (Água ≈ Agua). */
+export const nomeChave = (nome: string) =>
+  nome
+    .toLowerCase()
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "");
+
+export type PatchContaFixa =
+  | { acao: "criar"; nome: string; valor: number }
+  | { acao: "atualizarValor"; nomeDestino: string; valor: number };
+
+export type ContaFixaResumo = { nome: string; valor: number };
+
+export type DiffContasFixas = {
+  adicionadas: ContaFixaResumo[];
+  removidas: ContaFixaResumo[];
+};
+
+/**
+ * Diff de contas fixas ao salvar um mês — para cascatear só para meses seguintes.
+ * Conta criada só no mês seguinte não é apagada por sync do mês anterior.
+ */
+export const diffContasFixas = (
+  antes: ContaFixaResumo[],
+  depois: ContaFixaResumo[],
+): DiffContasFixas => {
+  const chave = (item: ContaFixaResumo) => nomeChave(item.nome);
+  const mapaDepois = new Map(depois.map((item) => [chave(item), item]));
+  const mapaAntes = new Map(antes.map((item) => [chave(item), item]));
+
+  const adicionadas: ContaFixaResumo[] = [];
+  for (const item of depois) {
+    if (mapaAntes.has(chave(item))) continue;
+    adicionadas.push({ nome: item.nome, valor: Number(item.valor) || 0 });
+  }
+
+  const removidas: ContaFixaResumo[] = [];
+  for (const item of antes) {
+    if (mapaDepois.has(chave(item))) continue;
+    removidas.push({ nome: item.nome, valor: Number(item.valor) || 0 });
+  }
+
+  return { adicionadas, removidas };
+};
+
+/**
+ * Ao abrir o mês: traz do mês anterior o que falta e preenche valor zerado.
+ * Não remove linha que só existe neste mês (cadastro a partir daqui).
+ */
+export const planejarSyncContasFixas = (
+  destino: ItemClonavel[],
+  origem: ItemClonavel[],
+): PatchContaFixa[] => {
+  const contasDestino = destino.filter((item) => item.tipo === "CONTA");
+  const contasOrigem = origem.filter((item) => item.tipo === "CONTA");
+  const patches: PatchContaFixa[] = [];
+  const usados = new Set<number>();
+
+  for (const atual of contasDestino) {
+    const idx = contasOrigem.findIndex(
+      (item, i) => !usados.has(i) && nomeChave(item.nome) === nomeChave(atual.nome),
+    );
+    if (idx < 0) continue;
+    usados.add(idx);
+    const de = contasOrigem[idx];
+    const valorAtual = Number(atual.valor) || 0;
+    const valorOrigem = Number(de.valor) || 0;
+    if (valorAtual < 0.005 && valorOrigem >= 0.005) {
+      patches.push({ acao: "atualizarValor", nomeDestino: atual.nome, valor: valorOrigem });
+    }
+  }
+
+  for (let i = 0; i < contasOrigem.length; i += 1) {
+    if (usados.has(i)) continue;
+    const item = contasOrigem[i];
+    if (!item) continue;
+    patches.push({
+      acao: "criar",
+      nome: item.nome,
+      valor: Number(item.valor) || 0,
+    });
+  }
+
+  return patches;
+};
 
 export const tiposCopiaValidos = (tipos: unknown): TipoItem[] => {
   if (!Array.isArray(tipos)) return [...TIPOS_COPIA_PADRAO];

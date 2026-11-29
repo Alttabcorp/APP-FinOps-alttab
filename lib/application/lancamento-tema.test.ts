@@ -66,7 +66,7 @@ describe("tema feira/gasolina (dinheiro + vale + cartão)", () => {
     ).toBe(false);
   });
 
-  it("soma mercado do mês civil em todos os meios", () => {
+  it("soma mercado do mês: dinheiro/vale pela competência, cartão pela data", () => {
     const resumo = resumoTemaNoMes(
       [
         item({ id: "1", data: "2026-11-05T15:00:00.000Z", valor: 40, descricao: "Extra" }),
@@ -105,6 +105,34 @@ describe("tema feira/gasolina (dinheiro + vale + cartão)", () => {
     expect(resumo.total).toBeCloseTo(150, 2);
     expect(resumo.porMeio).toEqual({ dinheiro: 40, vale: 50, cartao: 60 });
     expect(resumo.itens).toHaveLength(3);
+  });
+
+  it("mostra gasolina lançada em dezembro mesmo com data de hoje em novembro", () => {
+    const resumo = resumoTemaNoMes(
+      [
+        item({
+          id: "1",
+          data: "2026-11-28T23:14:00.000Z",
+          valor: 104,
+          categoria: "gasolina",
+          competencia: "2026-12",
+          descricao: "Vale",
+        }),
+        item({
+          id: "2",
+          data: "2026-11-28T23:14:00.000Z",
+          valor: 104,
+          categoria: "gasolina",
+          competencia: "2026-11",
+          descricao: "",
+        }),
+      ],
+      "gasolina",
+      "2026-12",
+    );
+    expect(resumo.total).toBeCloseTo(104, 2);
+    expect(resumo.itens).toHaveLength(1);
+    expect(resumo.itens[0]?.competencia).toBe("2026-12");
   });
 
   it("monta e limpa prefixos na descrição", () => {

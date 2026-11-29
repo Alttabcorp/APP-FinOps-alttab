@@ -92,7 +92,21 @@ export const ehLancamentoDoTema = (item: LancamentoDTO, tema: TemaVariavel) => {
 };
 
 /**
- * Tudo de feira (ou gasolina) no mês civil — dinheiro, vale e cartão —
+ * Dinheiro/vale: mês da competência (ex.: lançou em dez enquanto ainda é nov).
+ * Cartão: mês civil da compra (data), porque a fatura pode ser o mês seguinte.
+ */
+export const pertenceAoTemaNoMes = (
+  item: LancamentoDTO,
+  tema: TemaVariavel,
+  competencia: string,
+) => {
+  if (!ehLancamentoDoTema(item, tema)) return false;
+  if (item.categoria === "cartao") return competenciaDaDataSaoPaulo(item.data) === competencia;
+  return item.competencia === competencia;
+};
+
+/**
+ * Tudo de feira (ou gasolina) no mês — dinheiro, vale e cartão —
  * para responder “quanto gastei de mercado/gasolina neste mês”.
  */
 export const resumoTemaNoMes = (
@@ -101,10 +115,7 @@ export const resumoTemaNoMes = (
   competencia: string,
 ) => {
   const lista = itens
-    .filter(
-      (item) =>
-        ehLancamentoDoTema(item, tema) && competenciaDaDataSaoPaulo(item.data) === competencia,
-    )
+    .filter((item) => pertenceAoTemaNoMes(item, tema, competencia))
     .sort((a, b) => (a.data < b.data ? 1 : a.data > b.data ? -1 : 0));
 
   const porMeio: Record<MeioPagamentoVariavel, number> = { dinheiro: 0, vale: 0, cartao: 0 };

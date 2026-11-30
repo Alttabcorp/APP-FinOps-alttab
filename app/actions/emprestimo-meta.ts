@@ -2,11 +2,13 @@
 
 import { revalidatePath } from "next/cache";
 import {
+  desfazerReposicaoCompetencia,
   devolverEmprestimoMeta,
   excluirEmprestimoMeta,
   registrarSaqueMeta,
 } from "@/lib/application/emprestimo-meta-service";
 import type {
+  DesfazerReposicaoPayload,
   DevolucaoMetaPayload,
   EmprestimoMetaComSituacao,
   EmprestimoMetaPayload,
@@ -48,6 +50,18 @@ export async function devolverEmprestimoMetaAction(
     return { ok: true, emprestimo };
   } catch (erro) {
     return falha(erro, "Não foi possível repor a retirada.");
+  }
+}
+
+export async function desfazerReposicaoCompetenciaAction(
+  payload: DesfazerReposicaoPayload,
+): Promise<AcaoEmprestimoMetaResultado> {
+  try {
+    const emprestimo = await desfazerReposicaoCompetencia(payload);
+    revalidar();
+    return { ok: true, emprestimo };
+  } catch (erro) {
+    return falha(erro, "Não foi possível desfazer a reposição.");
   }
 }
 

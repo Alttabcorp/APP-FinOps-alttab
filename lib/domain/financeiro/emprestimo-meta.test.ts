@@ -89,4 +89,17 @@ describe("empréstimo da meta", () => {
     quase(situacao.parcelaSugerida, 300);
     expect(situacao.parcelasRestantes).toBe(2);
   });
+
+  it("sem repor em M, a parcela continua devida em M+1", () => {
+    const saque = {
+      nome: "Poupança",
+      valorTotal: 400,
+      parcelas: 2,
+      competenciaInicio: "2026-10",
+      pagoTotal: 0,
+    };
+    quase(parcelaDevolucao(saque, "2026-10"), 200);
+    quase(parcelaDevolucao(saque, "2026-11"), 200);
+    quase(parcelaDevolucao({ ...saque, pagoTotal: 200 }, "2026-11"), 200);
+  });
 });

@@ -593,7 +593,12 @@ export function PainelObjetivos({
         <div className="retirada-modal">
           <PainelEmprestimoMeta
             emprestimos={emprestimos}
-            contas={contas.filter((conta) => conta.finalidade === "META" || conta.finalidade === "RESERVA")}
+            contas={contas.filter(
+              (conta) =>
+                conta.finalidade === "META" ||
+                conta.finalidade === "RESERVA" ||
+                conta.finalidade === "POUPANCA",
+            )}
             sobraMes={sobraMes}
           />
         </div>

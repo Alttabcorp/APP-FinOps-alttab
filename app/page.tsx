@@ -31,6 +31,7 @@ export default async function PaginaInicial({ searchParams }: Props) {
         faturaCartao={fatura}
         poupancaSugerida={resultado.investimentos.poupanca.sugestao}
         contas={folha.contas.map((conta) => ({ id: conta.id, nome: conta.nome }))}
+        reposicoes={folha.reposicoesInicio}
         meta={
           meta
             ? { nome: meta.nome, saldo: meta.saldo, objetivo: meta.progresso.meta }

@@ -39,6 +39,13 @@ export type EmprestimoMetaPayload = {
 export type DevolucaoMetaPayload = {
   id: string;
   valor: number;
+  /** Competência da reposição (home / checklist). Sem isso, usa o mês atual. */
+  competencia?: string;
+};
+
+export type DesfazerReposicaoPayload = {
+  id: string;
+  competencia: string;
 };
 
 type EmprestimoComConta = EmprestimoMeta & { conta: Pick<ContaBancaria, "nome" | "finalidade"> };

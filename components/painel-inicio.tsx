@@ -3,12 +3,18 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import {
+  desfazerReposicaoCompetenciaAction,
+  devolverEmprestimoMetaAction,
+} from "@/app/actions/emprestimo-meta";
 import { BotaoEntrada } from "@/components/botao-entrada";
 import { BotaoFlutuante } from "@/components/botao-flutuante";
+import { ModalConfirmarReposicao } from "@/components/modal-confirmar-reposicao";
 import { ModalMeioPagamentoConta } from "@/components/modal-meio-pagamento-conta";
 import { salvarMesAction } from "@/app/actions/mes";
 import { ehContaRecorrente } from "@/lib/application/checklist";
 import type { ItemDTO, MesDTO } from "@/lib/application/mes-mapper";
+import type { LinhaReposicaoInicio } from "@/lib/domain/financeiro/reposicao-inicio";
 import { avancarCompetencia, formatarCompetencia } from "@/lib/domain/financeiro/competencia";
 import {
   ROTULOS_MEIO_PAGAMENTO_CONTA,
@@ -27,10 +33,12 @@ type Props = {
   faturaCartao: number;
   poupancaSugerida: number;
   contas: { id: string; nome: string }[];
+  reposicoes: LinhaReposicaoInicio[];
   meta: { nome: string; saldo: number; objetivo: number };
 };
 
-type Linha = {
+type LinhaConta = {
+  tipo: "conta";
   id: string;
   indice: number;
   rotulo: string;
@@ -38,6 +46,16 @@ type Linha = {
   feito: boolean;
   meioPagamento: MeioPagamentoConta | null;
 };
+
+type LinhaReposicao = {
+  tipo: "reposicao";
+  id: string;
+  rotulo: string;
+  valor: number;
+  feito: boolean;
+};
+
+type Linha = LinhaConta | LinhaReposicao;
 
 const TEM = (valor: number) => Math.abs(valor) >= 0.005;
 
@@ -52,25 +70,33 @@ export function PainelInicio({
   faturaCartao,
   poupancaSugerida,
   contas: caixinhas,
+  reposicoes: reposicoesIniciais,
   meta,
 }: Props) {
   const router = useRouter();
   const [mes, setMes] = useState(mesInicial);
+  const [reposicoes, setReposicoes] = useState(reposicoesIniciais);
   // Sincroniza com o servidor: ao trocar de mês ou recarregar os dados, descarta o estado local antigo.
   const [mesRecebido, setMesRecebido] = useState(mesInicial);
+  const [reposicoesRecebidas, setReposicoesRecebidas] = useState(reposicoesIniciais);
   if (mesRecebido !== mesInicial) {
     setMesRecebido(mesInicial);
     setMes(mesInicial);
   }
+  if (reposicoesRecebidas !== reposicoesIniciais) {
+    setReposicoesRecebidas(reposicoesIniciais);
+    setReposicoes(reposicoesIniciais);
+  }
   const [erro, setErro] = useState("");
-  const [pendentePagamento, setPendentePagamento] = useState<Linha | null>(null);
+  const [pendentePagamento, setPendentePagamento] = useState<LinhaConta | null>(null);
+  const [pendenteReposicao, setPendenteReposicao] = useState<LinhaReposicao | null>(null);
   const [, startTransition] = useTransition();
 
-  // Checklist do início: só contas recorrentes (CONTA). Cartão e aportes ficam em Gastos/Cartão.
-  const linhas: Linha[] = mes.itens
+  const linhasConta: LinhaConta[] = mes.itens
     .map((item, indice) => ({ item, indice }))
     .filter(({ item }) => ehContaRecorrente(item.tipo) && TEM(item.valor))
     .map(({ item, indice }) => ({
+      tipo: "conta" as const,
       id: `item:${indice}`,
       indice,
       rotulo: item.nome || "Sem nome",
@@ -79,6 +105,15 @@ export function PainelInicio({
       meioPagamento: (item.meioPagamento ?? null) as MeioPagamentoConta | null,
     }));
 
+  const linhasReposicao: LinhaReposicao[] = reposicoes.map((linha) => ({
+    tipo: "reposicao" as const,
+    id: `reposicao:${linha.id}`,
+    rotulo: `Repor: ${linha.nome}`,
+    valor: linha.valor,
+    feito: linha.feito,
+  }));
+
+  const linhas: Linha[] = [...linhasReposicao, ...linhasConta];
   const feitos = linhas.filter((linha) => linha.feito).length;
 
   const gravarItem = (indice: number, patch: Partial<ItemDTO>) => {
@@ -101,6 +136,14 @@ export function PainelInicio({
 
   const pedirOuDesmarcar = (linha: Linha, feito: boolean) => {
     if (mes.fechado) return;
+    if (linha.tipo === "reposicao") {
+      if (feito) {
+        setPendenteReposicao(linha);
+        return;
+      }
+      desmarcarReposicao(linha);
+      return;
+    }
     if (feito) {
       setPendentePagamento(linha);
       return;
@@ -113,6 +156,55 @@ export function PainelInicio({
     const indice = pendentePagamento.indice;
     setPendentePagamento(null);
     gravarItem(indice, { pago: true, meioPagamento: meio });
+  };
+
+  const confirmarReposicao = () => {
+    if (!pendenteReposicao || mes.fechado) return;
+    const alvo = pendenteReposicao;
+    const emprestimoId = alvo.id.replace(/^reposicao:/, "");
+    setPendenteReposicao(null);
+    setErro("");
+    const anterior = reposicoes;
+    setReposicoes(
+      reposicoes.map((linha) =>
+        linha.id === emprestimoId ? { ...linha, feito: true, valor: alvo.valor } : linha,
+      ),
+    );
+    startTransition(async () => {
+      const resposta = await devolverEmprestimoMetaAction({
+        id: emprestimoId,
+        valor: alvo.valor,
+        competencia,
+      });
+      if (!resposta.ok) {
+        setReposicoes(anterior);
+        setErro(resposta.erro);
+        return;
+      }
+      router.refresh();
+    });
+  };
+
+  const desmarcarReposicao = (linha: LinhaReposicao) => {
+    if (mes.fechado) return;
+    const emprestimoId = linha.id.replace(/^reposicao:/, "");
+    setErro("");
+    const anterior = reposicoes;
+    setReposicoes(
+      reposicoes.map((item) => (item.id === emprestimoId ? { ...item, feito: false } : item)),
+    );
+    startTransition(async () => {
+      const resposta = await desfazerReposicaoCompetenciaAction({
+        id: emprestimoId,
+        competencia,
+      });
+      if (!resposta.ok) {
+        setReposicoes(anterior);
+        setErro(resposta.erro);
+        return;
+      }
+      router.refresh();
+    });
   };
 
   const pctMeta = meta.objetivo > 0 ? Math.min(100, Math.max(0, (meta.saldo / meta.objetivo) * 100)) : 0;
@@ -229,7 +321,8 @@ export function PainelInicio({
           </div>
         </header>
         <p className="mt-1 text-xs text-mute">
-          Só contas recorrentes do mês. Ao marcar paga, diga se foi dinheiro, cartão ou vale.
+          Contas do mês e reposição de saques das caixinhas. Reposição sai só do dinheiro (não cartão / não
+          vale).
         </p>
         {erro ? (
           <p className="mt-2 text-sm text-outflow" role="alert">
@@ -237,7 +330,10 @@ export function PainelInicio({
           </p>
         ) : null}
         {linhas.length === 0 ? (
-          <p className="mt-4 text-sm text-mute">Nenhuma conta recorrente neste mês. Cadastre em Gastos.</p>
+          <p className="mt-4 text-sm text-mute">
+            Nenhuma conta nem reposição neste mês. Cadastre contas em Gastos ou retire de uma caixinha em
+            Objetivos.
+          </p>
         ) : (
           <ul className="mt-4">
             {linhas.map((linha) => {
@@ -260,7 +356,10 @@ export function PainelInicio({
                     />
                     <span className="min-w-0 flex-1">
                       <span className={`block truncate ${linha.feito ? "line-through" : ""}`}>{linha.rotulo}</span>
-                      {linha.feito && linha.meioPagamento ? (
+                      {linha.tipo === "reposicao" ? (
+                        <span className="block text-xs text-mute">Dinheiro · volta para a caixinha</span>
+                      ) : null}
+                      {linha.tipo === "conta" && linha.feito && linha.meioPagamento ? (
                         <span className="block text-xs text-mute">
                           {ROTULOS_MEIO_PAGAMENTO_CONTA[linha.meioPagamento]}
                         </span>
@@ -281,6 +380,14 @@ export function PainelInicio({
         valor={pendentePagamento?.valor ?? 0}
         onConfirmar={confirmarPagamento}
         onCancelar={() => setPendentePagamento(null)}
+      />
+
+      <ModalConfirmarReposicao
+        aberto={pendenteReposicao != null}
+        nome={pendenteReposicao?.rotulo ?? ""}
+        valor={pendenteReposicao?.valor ?? 0}
+        onConfirmar={confirmarReposicao}
+        onCancelar={() => setPendenteReposicao(null)}
       />
 
       {mes.fechado ? null : (

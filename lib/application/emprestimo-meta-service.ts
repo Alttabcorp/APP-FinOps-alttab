@@ -3,6 +3,7 @@ import { registrarTransacao } from "@/lib/application/transacao-service";
 import {
   emprestimoComSituacao,
   emprestimoParaDto,
+  type DesfazerReposicaoPayload,
   type DevolucaoMetaPayload,
   type EmprestimoMetaComSituacao,
   type EmprestimoMetaPayload,
@@ -17,6 +18,12 @@ import {
   sacarDaMeta,
   somarDevolucao,
 } from "@/lib/domain/financeiro/emprestimo-meta";
+import {
+  descricaoReposicao,
+  emprestimoIdDaDescricaoReposicao,
+  montarLinhasReposicaoInicio,
+  type LinhaReposicaoInicio,
+} from "@/lib/domain/financeiro/reposicao-inicio";
 
 const LIMITE_NOME = 80;
 
@@ -119,9 +126,44 @@ export const registrarSaqueMeta = async (payload: EmprestimoMetaPayload): Promis
   return emprestimoComSituacao(emprestimoParaDto(criado));
 };
 
+const competenciaDaReposicao = (competencia?: string) => {
+  if (competencia) {
+    if (!isCompetencia(competencia)) throw new Error("Competência inválida.");
+    return competencia;
+  }
+  return competenciaAtual();
+};
+
+/** Soma das REPOSIÇÕES da competência, indexadas pelo id do empréstimo. */
+export const somarReposicoesNoMes = async (competencia: string): Promise<Record<string, number>> => {
+  if (!isCompetencia(competencia)) return {};
+  const linhas = await prisma.transacao.findMany({
+    where: { tipo: "REPOSICAO", competencia },
+    select: { descricao: true, valor: true },
+  });
+  const mapa: Record<string, number> = {};
+  for (const linha of linhas) {
+    const id = emprestimoIdDaDescricaoReposicao(linha.descricao);
+    if (!id) continue;
+    mapa[id] = Math.round(((mapa[id] ?? 0) + Number(linha.valor)) * 100) / 100;
+  }
+  return mapa;
+};
+
+export const listarLinhasReposicaoInicio = async (
+  competencia: string,
+): Promise<LinhaReposicaoInicio[]> => {
+  const [emprestimos, reporNoMes] = await Promise.all([
+    listarEmprestimosMeta(competencia),
+    somarReposicoesNoMes(competencia),
+  ]);
+  return montarLinhasReposicaoInicio(emprestimos, competencia, reporNoMes);
+};
+
 export const devolverEmprestimoMeta = async (
   payload: DevolucaoMetaPayload,
 ): Promise<EmprestimoMetaComSituacao> => {
+  const competencia = competenciaDaReposicao(payload.competencia);
   const existente = await prisma.emprestimoMeta.findUnique({
     where: { id: payload.id },
     include: { conta: true },
@@ -141,8 +183,9 @@ export const devolverEmprestimoMeta = async (
     await registrarTransacao(tx, {
       contaId: existente.contaId,
       tipo: "REPOSICAO",
-      descricao: `Reposição: ${existente.nome}`,
+      descricao: descricaoReposicao(existente.nome, existente.id),
       valor: devolucao.pago,
+      competencia,
     });
     return tx.emprestimoMeta.update({
       where: { id: existente.id },
@@ -151,7 +194,61 @@ export const devolverEmprestimoMeta = async (
     });
   });
 
-  return emprestimoComSituacao(emprestimoParaDto(atualizado));
+  return emprestimoComSituacao(emprestimoParaDto(atualizado), competencia);
+};
+
+export const desfazerReposicaoCompetencia = async (
+  payload: DesfazerReposicaoPayload,
+): Promise<EmprestimoMetaComSituacao> => {
+  const competencia = competenciaDaReposicao(payload.competencia);
+  const existente = await prisma.emprestimoMeta.findUnique({
+    where: { id: payload.id },
+    include: { conta: true },
+  });
+  if (!existente) throw new Error("Retirada não encontrada.");
+
+  const marcador = `[#${existente.id}]`;
+  const reposicoes = await prisma.transacao.findMany({
+    where: {
+      tipo: "REPOSICAO",
+      competencia,
+      contaId: existente.contaId,
+      descricao: { contains: marcador },
+    },
+  });
+  const total = Math.round(reposicoes.reduce((acc, linha) => acc + Number(linha.valor), 0) * 100) / 100;
+  if (total < 0.005) throw new Error("Não há reposição deste mês para desfazer.");
+
+  const pagoAtual = Number(existente.pagoTotal);
+  const estorno = Math.min(total, pagoAtual);
+  const saldoAtual = Number(existente.conta.saldo);
+  if (estorno > saldoAtual + 0.005) {
+    throw new Error("A caixinha não tem saldo para desfazer essa reposição.");
+  }
+
+  const atualizado = await prisma.$transaction(async (tx) => {
+    await tx.contaBancaria.update({
+      where: { id: existente.contaId },
+      data: { saldo: Math.round((saldoAtual - estorno) * 100) / 100 },
+    });
+    await tx.transacao.deleteMany({
+      where: { id: { in: reposicoes.map((linha) => linha.id) } },
+    });
+    await registrarTransacao(tx, {
+      contaId: existente.contaId,
+      tipo: "ESTORNO",
+      descricao: `Desfeita reposição: ${existente.nome}`,
+      valor: -estorno,
+      competencia,
+    });
+    return tx.emprestimoMeta.update({
+      where: { id: existente.id },
+      data: { pagoTotal: Math.round((pagoAtual - estorno) * 100) / 100 },
+      include: incluirConta,
+    });
+  });
+
+  return emprestimoComSituacao(emprestimoParaDto(atualizado), competencia);
 };
 
 export const excluirEmprestimoMeta = async (id: string) => {

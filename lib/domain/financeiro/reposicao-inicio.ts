@@ -1,0 +1,46 @@
+import { parcelaDevolucao, type EmprestimoMetaEntrada } from "./emprestimo-meta";
+
+export type EmprestimoParaInicio = EmprestimoMetaEntrada & { id: string };
+
+export type LinhaReposicaoInicio = {
+  id: string;
+  nome: string;
+  valor: number;
+  feito: boolean;
+};
+
+const TEM = (valor: number) => Math.abs(valor) >= 0.005;
+
+/** Prefixo estável na descrição da Transacao REPOSICAO para achar/desfazer. */
+export const descricaoReposicao = (nome: string, emprestimoId: string) =>
+  `Reposição: ${nome.trim() || "Sem nome"} [#${emprestimoId}]`.slice(0, 160);
+
+export const emprestimoIdDaDescricaoReposicao = (descricao: string): string | null => {
+  const match = /\[#([^\]]+)\]\s*$/.exec(descricao);
+  return match?.[1] ?? null;
+};
+
+/**
+ * Linhas do checklist da home: parcela ainda devida no mês,
+ * ou já refeita nesta competência (fica marcada até o mês virar).
+ */
+export const montarLinhasReposicaoInicio = (
+  emprestimos: EmprestimoParaInicio[],
+  competencia: string,
+  reporNoMes: Record<string, number> = {},
+): LinhaReposicaoInicio[] => {
+  const linhas: LinhaReposicaoInicio[] = [];
+  for (const emprestimo of emprestimos) {
+    const parcela = parcelaDevolucao(emprestimo, competencia);
+    const repor = Number(reporNoMes[emprestimo.id]) || 0;
+    if (!TEM(parcela) && !TEM(repor)) continue;
+    const feito = !TEM(parcela) && TEM(repor);
+    linhas.push({
+      id: emprestimo.id,
+      nome: emprestimo.nome.trim() || "Sem nome",
+      valor: TEM(parcela) ? parcela : repor,
+      feito,
+    });
+  }
+  return linhas;
+};

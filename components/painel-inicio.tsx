@@ -53,6 +53,7 @@ type LinhaReposicao = {
   rotulo: string;
   valor: number;
   feito: boolean;
+  caixinha: string;
 };
 
 type Linha = LinhaConta | LinhaReposicao;
@@ -111,6 +112,7 @@ export function PainelInicio({
     rotulo: `Repor: ${linha.nome}`,
     valor: linha.valor,
     feito: linha.feito,
+    caixinha: linha.caixinha,
   }));
 
   const linhas: Linha[] = [...linhasReposicao, ...linhasConta];
@@ -357,7 +359,9 @@ export function PainelInicio({
                     <span className="min-w-0 flex-1">
                       <span className={`block truncate ${linha.feito ? "line-through" : ""}`}>{linha.rotulo}</span>
                       {linha.tipo === "reposicao" ? (
-                        <span className="block text-xs text-mute">Dinheiro · volta para a caixinha</span>
+                        <span className="block text-xs text-mute">
+                          Dinheiro · {linha.caixinha}
+                        </span>
                       ) : null}
                       {linha.tipo === "conta" && linha.feito && linha.meioPagamento ? (
                         <span className="block text-xs text-mute">
@@ -386,6 +390,7 @@ export function PainelInicio({
         aberto={pendenteReposicao != null}
         nome={pendenteReposicao?.rotulo ?? ""}
         valor={pendenteReposicao?.valor ?? 0}
+        caixinha={pendenteReposicao?.caixinha ?? ""}
         onConfirmar={confirmarReposicao}
         onCancelar={() => setPendenteReposicao(null)}
       />

@@ -7,11 +7,20 @@ type Props = {
   aberto: boolean;
   nome: string;
   valor: number;
+  caixinha?: string;
   onConfirmar: () => void;
   onCancelar: () => void;
 };
 
-export function ModalConfirmarReposicao({ aberto, nome, valor, onConfirmar, onCancelar }: Props) {
+export function ModalConfirmarReposicao({
+  aberto,
+  nome,
+  valor,
+  caixinha,
+  onConfirmar,
+  onCancelar,
+}: Props) {
+  const destino = caixinha?.trim() || "a caixinha";
   return (
     <Modal
       aberto={aberto}
@@ -20,7 +29,7 @@ export function ModalConfirmarReposicao({ aberto, nome, valor, onConfirmar, onCa
       onClose={onCancelar}
     >
       <p className="text-sm text-mute">
-        Sai do dinheiro do mês (não cartão / não vale). O valor volta para a caixinha.
+        Sai do dinheiro do mês (não cartão / não vale). O valor volta para {destino}.
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
         <button className="btn" type="button" onClick={onCancelar}>

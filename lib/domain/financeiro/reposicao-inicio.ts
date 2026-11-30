@@ -1,12 +1,32 @@
+import { ROTULOS_FINALIDADE, type FinalidadeConta } from "./conta";
 import { parcelaDevolucao, type EmprestimoMetaEntrada } from "./emprestimo-meta";
 
-export type EmprestimoParaInicio = EmprestimoMetaEntrada & { id: string };
+export type EmprestimoParaInicio = EmprestimoMetaEntrada & {
+  id: string;
+  /** Nome da conta (ex.: Viagem). */
+  contaNome?: string | null;
+  contaFinalidade?: FinalidadeConta | null;
+};
 
 export type LinhaReposicaoInicio = {
   id: string;
   nome: string;
   valor: number;
   feito: boolean;
+  /** Caixinha de origem do saque (poupança, reserva, viagem…). */
+  caixinha: string;
+};
+
+/** Rótulo da caixinha na home: meta usa o nome (Viagem); demais usam a finalidade. */
+export const rotuloCaixinhaReposicao = (
+  finalidade?: FinalidadeConta | null,
+  contaNome?: string | null,
+): string => {
+  const nome = contaNome?.trim() || "";
+  if (finalidade === "META") return nome || ROTULOS_FINALIDADE.META;
+  if (finalidade === "EMPRESA") return "Caixa da empresa";
+  if (finalidade && ROTULOS_FINALIDADE[finalidade]) return ROTULOS_FINALIDADE[finalidade];
+  return nome || "caixinha";
 };
 
 const TEM = (valor: number) => Math.abs(valor) >= 0.005;
@@ -40,6 +60,7 @@ export const montarLinhasReposicaoInicio = (
       nome: emprestimo.nome.trim() || "Sem nome",
       valor: TEM(parcela) ? parcela : repor,
       feito,
+      caixinha: rotuloCaixinhaReposicao(emprestimo.contaFinalidade, emprestimo.contaNome),
     });
   }
   return linhas;

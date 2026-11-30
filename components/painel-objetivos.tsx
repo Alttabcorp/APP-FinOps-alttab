@@ -80,7 +80,8 @@ const reduzirImagem = (arquivo: File) =>
   });
 
 const NOTA_CARD: Partial<Record<ContaComProgresso["finalidade"], string>> = {
-  POUPANCA: "Longo prazo. Não é para retirar.",
+  POUPANCA: "Longo prazo. Se precisar, retire e reponha em parcelas.",
+  RESERVA: "Para imprevisto. Retire e reponha em parcelas.",
   INVESTIMENTO: "Sem liquidez. Só o rendimento mensal cai na conta.",
 };
 
@@ -128,6 +129,17 @@ export function PainelObjetivos({
   const [copiado, setCopiado] = useState(false);
   const [rascunho, setRascunho] = useState<Rascunho | null>(null);
   const [retiradaAberta, setRetiradaAberta] = useState(false);
+  /** Quais finalidades o modal de retirada lista (reserva x poupança/meta). */
+  const [retiradaEscopo, setRetiradaEscopo] = useState<Array<"META" | "RESERVA" | "POUPANCA">>([
+    "META",
+    "RESERVA",
+    "POUPANCA",
+  ]);
+
+  const abrirRetirada = (escopo: Array<"META" | "RESERVA" | "POUPANCA">) => {
+    setRetiradaEscopo(escopo);
+    setRetiradaAberta(true);
+  };
   const [empresaAberta, setEmpresaAberta] = useState(false);
   const [gasto, setGasto] = useState({ nome: "", valor: 0, nota: "" });
   const [erroGasto, setErroGasto] = useState("");
@@ -319,6 +331,9 @@ export function PainelObjetivos({
           </p>
           <ul className="objetivos-grade">{dasCaixa("RESERVA").map(card)}</ul>
         </>,
+        <button type="button" className="btn text-sm" onClick={() => abrirRetirada(["RESERVA"])}>
+          Retirar / repor
+        </button>,
       )}
 
       {caixa(
@@ -427,7 +442,11 @@ export function PainelObjetivos({
           ) : null}
         </>,
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn text-sm" onClick={() => setRetiradaAberta(true)}>
+          <button
+            type="button"
+            className="btn text-sm"
+            onClick={() => abrirRetirada(["POUPANCA", "META"])}
+          >
             Retirar / repor
           </button>
           <button type="button" className="btn-primary text-sm" onClick={() => setRascunho(novoRascunho())}>
@@ -585,19 +604,22 @@ export function PainelObjetivos({
 
       <Modal
         aberto={retiradaAberta}
-        titulo="Retiradas da meta e da reserva"
-        descricao="O valor sai agora. Você escolhe em quantas vezes repor, e a parcela entra como conta do mês. Ex.: retirou R$ 100 num mês apertado? Reponha em 2x de R$ 50."
+        titulo={
+          retiradaEscopo.length === 1 && retiradaEscopo[0] === "RESERVA"
+            ? "Retiradas da reserva"
+            : "Retiradas da poupança e das metas"
+        }
+        descricao="O valor sai agora. Você escolhe em quantas vezes repor, e a parcela entra no checklist do mês. Ex.: retirou R$ 100 num mês apertado? Reponha em 2x de R$ 50."
         onClose={() => setRetiradaAberta(false)}
         largura="lg"
       >
         <div className="retirada-modal">
           <PainelEmprestimoMeta
-            emprestimos={emprestimos}
-            contas={contas.filter(
-              (conta) =>
-                conta.finalidade === "META" ||
-                conta.finalidade === "RESERVA" ||
-                conta.finalidade === "POUPANCA",
+            emprestimos={emprestimos.filter((item) =>
+              retiradaEscopo.includes(item.contaFinalidade as "META" | "RESERVA" | "POUPANCA"),
+            )}
+            contas={contas.filter((conta) =>
+              retiradaEscopo.includes(conta.finalidade as "META" | "RESERVA" | "POUPANCA"),
             )}
             sobraMes={sobraMes}
           />

@@ -3,7 +3,10 @@ import {
   aplicarValoresDoMesAnterior,
   clonarItensParaNovoMes,
   diffContasFixas,
+  diffGanhosRecorrentes,
+  ganhosRecorrentesDe,
   planejarSyncContasFixas,
+  regraCopiaGanho,
   tiposCopiaValidos,
   TIPOS_COPIA_PADRAO,
   type ItemClonavel,
@@ -17,9 +20,24 @@ const item = (parcial: Partial<ItemClonavel> & Pick<ItemClonavel, "tipo" | "nome
   ...parcial,
 });
 
+describe("regraCopiaGanho", () => {
+  it("classifica salário, pontual e vale", () => {
+    expect(regraCopiaGanho({ tipo: "SALDO", papel: null }, "EMPREGO")).toBe("salario");
+    expect(regraCopiaGanho({ tipo: "SALDO", papel: null }, "BICO")).toBe("pontual");
+    expect(regraCopiaGanho({ tipo: "SALDO", papel: null }, "VENDA")).toBe("pontual");
+    expect(
+      regraCopiaGanho({ tipo: "EXTRA", papel: "VALE_ALIMENTACAO" }, null),
+    ).toBe("vale");
+    expect(
+      regraCopiaGanho({ tipo: "EXTRA", papel: "VALE_TRANSPORTE" }, null),
+    ).toBe("vale");
+    expect(regraCopiaGanho({ tipo: "EXTRA", papel: "PROVENTO_FUNDO" }, null)).toBe("outro");
+  });
+});
+
 describe("clonarItensParaNovoMes", () => {
   const origem: ItemClonavel[] = [
-    item({ tipo: "SALDO", nome: "Projeto", valor: 2500, ordem: 0 }),
+    item({ tipo: "SALDO", nome: "Projeto", valor: 2500, ordem: 0, fonteRendaId: "emp" }),
     item({ tipo: "EXTRA", nome: "Vale-transporte", valor: 120, papel: "VALE_TRANSPORTE", ordem: 1 }),
     item({ tipo: "CONTA", nome: "Energia", valor: 80, pago: true, ordem: 2 }),
     item({ tipo: "EXTRA_MES", nome: "Gás", valor: 110, ordem: 3 }),
@@ -41,9 +59,73 @@ describe("clonarItensParaNovoMes", () => {
     expect(clonados.some((linha) => linha.tipo === "ANUAL")).toBe(false);
   });
 
-  it("traz saldo, extra e contas quando a pessoa escolhe o padrão do próximo mês", () => {
-    const clonados = clonarItensParaNovoMes(origem, TIPOS_COPIA_PADRAO);
-    expect(clonados.map((linha) => linha.valor)).toEqual([2500, 120, 80, 0]);
+  it("traz salário com valor; vale sempre zerado; contas com valor", () => {
+    const clonados = clonarItensParaNovoMes(origem, TIPOS_COPIA_PADRAO, { emp: "EMPREGO" });
+    expect(clonados.map((linha) => [linha.nome, linha.valor])).toEqual([
+      ["Projeto", 2500],
+      ["Vale-transporte", 0],
+      ["Energia", 80],
+      ["Gás", 0],
+    ]);
+  });
+
+  it("não leva bico/venda para o mês seguinte", () => {
+    const clonados = clonarItensParaNovoMes(
+      [
+        item({ tipo: "SALDO", nome: "Projeto", valor: 2500, fonteRendaId: "emp" }),
+        item({ tipo: "SALDO", nome: "Freelance", valor: 400, fonteRendaId: "bico" }),
+        item({ tipo: "SALDO", nome: "Feira de sábado", valor: 150, fonteRendaId: "venda" }),
+        item({ tipo: "EXTRA", nome: "Vale-alimentação", valor: 500, papel: "VALE_ALIMENTACAO" }),
+      ],
+      TIPOS_COPIA_PADRAO,
+      { emp: "EMPREGO", bico: "BICO", venda: "VENDA" },
+    );
+    expect(clonados.map((linha) => [linha.nome, linha.valor])).toEqual([
+      ["Projeto", 2500],
+      ["Vale-alimentação", 0],
+    ]);
+  });
+});
+
+describe("diffGanhosRecorrentes", () => {
+  it("detecta adição e remoção de salário e vale", () => {
+    const antes = ganhosRecorrentesDe(
+      [
+        item({ tipo: "SALDO", nome: "Projeto", valor: 2500, fonteRendaId: "emp" }),
+        item({ tipo: "EXTRA", nome: "VA", valor: 400, papel: "VALE_ALIMENTACAO" }),
+        item({ tipo: "SALDO", nome: "Bico", valor: 100, fonteRendaId: "bico" }),
+      ],
+      { emp: "EMPREGO", bico: "BICO" },
+    );
+    const depois = ganhosRecorrentesDe(
+      [
+        item({ tipo: "SALDO", nome: "Projeto", valor: 2500, fonteRendaId: "emp" }),
+        item({ tipo: "SALDO", nome: "Consultoria", valor: 1800, fonteRendaId: "emp" }),
+      ],
+      { emp: "EMPREGO" },
+    );
+    expect(diffGanhosRecorrentes(antes, depois)).toEqual({
+      adicionadas: [
+        {
+          nome: "Consultoria",
+          valor: 1800,
+          tipo: "SALDO",
+          papel: null,
+          fonteRendaId: "emp",
+          regra: "salario",
+        },
+      ],
+      removidas: [
+        {
+          nome: "VA",
+          valor: 400,
+          tipo: "EXTRA",
+          papel: "VALE_ALIMENTACAO",
+          fonteRendaId: null,
+          regra: "vale",
+        },
+      ],
+    });
   });
 });
 
@@ -68,6 +150,26 @@ describe("aplicarValoresDoMesAnterior", () => {
       ["Pesquisa", 800],
     ]);
     expect(resultado.find((linha) => linha.tipo === "CONTA")?.valor).toBe(40);
+  });
+
+  it("não traz bico/venda e zera vale ao copiar do mês anterior", () => {
+    const destino: ItemClonavel[] = [
+      item({ tipo: "SALDO", nome: "Projeto", valor: 0, fonteRendaId: "emp" }),
+      item({ tipo: "EXTRA", nome: "VA", valor: 10, papel: "VALE_ALIMENTACAO" }),
+    ];
+    const origem: ItemClonavel[] = [
+      item({ tipo: "SALDO", nome: "Projeto", valor: 2500, fonteRendaId: "emp" }),
+      item({ tipo: "SALDO", nome: "Freelance", valor: 400, fonteRendaId: "bico" }),
+      item({ tipo: "EXTRA", nome: "VA", valor: 500, papel: "VALE_ALIMENTACAO" }),
+    ];
+    const resultado = aplicarValoresDoMesAnterior(destino, origem, ["SALDO", "EXTRA"], {
+      emp: "EMPREGO",
+      bico: "BICO",
+    });
+    expect(resultado.map((linha) => [linha.nome, linha.valor])).toEqual([
+      ["Projeto", 2500],
+      ["VA", 0],
+    ]);
   });
 
   it("não mexe em nada se nenhum grupo foi marcado", () => {

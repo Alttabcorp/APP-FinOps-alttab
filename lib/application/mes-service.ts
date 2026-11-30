@@ -12,16 +12,22 @@ import {
 import { avancarCompetencia, formatarNomeMes, isCompetencia } from "@/lib/domain/financeiro/competencia";
 import {
   aplicarValoresDoMesAnterior,
+  chaveGanhoRecorrente,
   clonarItensParaNovoMes,
   diffContasFixas,
+  diffGanhosRecorrentes,
+  ganhosRecorrentesDe,
+  mapaTipoPorFonteDeItens,
   nomeChave,
   planejarSyncContasFixas,
   PREFIXO_SOBRA,
   tiposCopiaValidos,
   TIPOS_COPIA_PADRAO,
   type ContaFixaResumo,
+  type GanhoRecorrenteResumo,
   type ItemClonavel,
 } from "@/lib/domain/financeiro/copiar-mes";
+import type { TipoRenda } from "@/lib/domain/financeiro/renda";
 import { listarComprasCartao, listarRecorrentesCartao } from "@/lib/application/cartao-service";
 import { listarEmprestimosMeta } from "@/lib/application/emprestimo-meta-service";
 import { somarDevolucao } from "@/lib/domain/financeiro/emprestimo-meta";
@@ -71,45 +77,49 @@ const clonarMes = (
   origem: MesComItens,
   competencia: string,
   copiarValoresDe: TipoItem[],
-): Prisma.MesFinanceiroCreateInput => ({
-  competencia,
-  feiraReal: 0,
-  cartaoReal: 0,
-  gasolinaReal: 0,
-  fundoReal: 0,
-  poupancaReal: 0,
-  reservaReal: 0,
-  metaReal: 0,
-  poupancaEditado: false,
-  poupancaDepositado: false,
-  fundoDepositado: false,
-  alttabDepositado: false,
-  reservaDepositado: false,
-  metaDepositado: false,
-  cartaoPago: false,
-  sobraAnteriorConfirmada: false,
-  alttabReal: 0,
-  fundoEditado: false,
-  alttabEditado: false,
-  reservaEditado: false,
-  metaEditado: false,
-  fechado: false,
-  fechadoEm: null,
-  itens: {
-    create: clonarItensParaNovoMes(
-      origem.itens.map((item) => ({
-        tipo: item.tipo,
-        nome: item.nome,
-        valor: Number(item.valor),
-        papel: item.papel,
-        ordem: item.ordem,
-        pago: item.pago,
-        fonteRendaId: item.fonteRendaId,
-      })),
-      copiarValoresDe,
-    ).map(itemParaCreate),
-  },
-});
+): Prisma.MesFinanceiroCreateInput => {
+  const tipoPorFonteId = mapaTipoPorFonteDeItens(origem.itens);
+  return {
+    competencia,
+    feiraReal: 0,
+    cartaoReal: 0,
+    gasolinaReal: 0,
+    fundoReal: 0,
+    poupancaReal: 0,
+    reservaReal: 0,
+    metaReal: 0,
+    poupancaEditado: false,
+    poupancaDepositado: false,
+    fundoDepositado: false,
+    alttabDepositado: false,
+    reservaDepositado: false,
+    metaDepositado: false,
+    cartaoPago: false,
+    sobraAnteriorConfirmada: false,
+    alttabReal: 0,
+    fundoEditado: false,
+    alttabEditado: false,
+    reservaEditado: false,
+    metaEditado: false,
+    fechado: false,
+    fechadoEm: null,
+    itens: {
+      create: clonarItensParaNovoMes(
+        origem.itens.map((item) => ({
+          tipo: item.tipo,
+          nome: item.nome,
+          valor: Number(item.valor),
+          papel: item.papel,
+          ordem: item.ordem,
+          pago: item.pago,
+          fonteRendaId: item.fonteRendaId,
+        })),
+        copiarValoresDe,
+        tipoPorFonteId,
+      ).map(itemParaCreate),
+    },
+  };
+};
 
 export const buscarMes = async (competencia: string): Promise<MesComItens | null> => {
   if (!isCompetencia(competencia)) return null;
@@ -142,7 +152,11 @@ export const obterOuCriarMes = async (competencia: string): Promise<MesComItens>
     data: anterior ? clonarMes(anterior, competencia, TIPOS_COPIA_PADRAO) : mesVazio(competencia),
     include: incluirItens,
   });
-  return (await sincronizarFolhaDoMes(criado.id, { incluirNovasRendas: true })) ?? criado;
+  // Com mês anterior: clone já trouxe salário/vale; não recriar fontes removidas.
+  // Sem anterior: inclui rendas padrão. Bico/venda zerados sempre via sync pontual.
+  return (
+    (await sincronizarFolhaDoMes(criado.id, { incluirNovasRendas: !anterior })) ?? criado
+  );
 };
 
 /** Contas fixas do mês anterior entram no mês aberto (faltando ou com valor zerado). */
@@ -376,6 +390,77 @@ const cascatearContasFixasParaFrente = async (
   }
 };
 
+/**
+ * Salário (com valor) e vales (estrutura com valor 0) entram/saem nos meses
+ * seguintes abertos. Bico/venda não cascateiam.
+ */
+const cascatearGanhosParaFrente = async (
+  tx: Prisma.TransactionClient,
+  competencia: string,
+  adicionadas: GanhoRecorrenteResumo[],
+  removidas: GanhoRecorrenteResumo[],
+) => {
+  if (adicionadas.length === 0 && removidas.length === 0) return;
+
+  const futuros = await tx.mesFinanceiro.findMany({
+    where: { competencia: { gt: competencia }, fechado: false },
+    include: {
+      itens: {
+        where: { tipo: { in: ["SALDO", "EXTRA"] } },
+        orderBy: { ordem: "asc" },
+      },
+    },
+    orderBy: { competencia: "asc" },
+  });
+
+  for (const futuro of futuros) {
+    const chavesAtuais = new Set(
+      futuro.itens.map((item) =>
+        chaveGanhoRecorrente({
+          tipo: item.tipo,
+          papel: item.papel,
+          nome: item.nome,
+        }),
+      ),
+    );
+
+    for (const rem of removidas) {
+      const chave = chaveGanhoRecorrente(rem);
+      const ids = futuro.itens
+        .filter(
+          (item) =>
+            chaveGanhoRecorrente({ tipo: item.tipo, papel: item.papel, nome: item.nome }) === chave,
+        )
+        .map((item) => item.id);
+      if (ids.length === 0) continue;
+      await tx.itemFinanceiro.deleteMany({ where: { id: { in: ids } } });
+      chavesAtuais.delete(chave);
+    }
+
+    for (const add of adicionadas) {
+      const chave = chaveGanhoRecorrente(add);
+      if (chavesAtuais.has(chave)) continue;
+      const ultimo = await tx.itemFinanceiro.aggregate({
+        where: { mesId: futuro.id },
+        _max: { ordem: true },
+      });
+      await tx.itemFinanceiro.create({
+        data: {
+          mesId: futuro.id,
+          tipo: add.tipo,
+          nome: add.nome,
+          valor: add.regra === "vale" ? 0 : add.valor,
+          papel: add.papel,
+          pago: false,
+          ordem: (ultimo._max.ordem ?? -1) + 1,
+          fonteRendaId: add.fonteRendaId,
+        },
+      });
+      chavesAtuais.add(chave);
+    }
+  }
+};
+
 export const salvarMes = async (payload: MesDTO): Promise<MesComItens> => {
   if (!isCompetencia(payload.competencia)) {
     throw new Error("Competência inválida. Use o formato AAAA-MM.");
@@ -384,14 +469,21 @@ export const salvarMes = async (payload: MesDTO): Promise<MesComItens> => {
   return prisma.$transaction(async (tx) => {
     const existente = await tx.mesFinanceiro.findUnique({
       where: { competencia: payload.competencia },
-      include: { itens: { where: { tipo: "CONTA" } } },
+      include: {
+        itens: {
+          where: { tipo: { in: ["CONTA", "SALDO", "EXTRA"] } },
+          include: { fonteRenda: { select: { tipo: true } } },
+        },
+      },
     });
     if (existente) garantirMesAberto(existente);
 
-    const contasAntes: ContaFixaResumo[] = (existente?.itens ?? []).map((item) => ({
-      nome: item.nome,
-      valor: Number(item.valor),
-    }));
+    const contasAntes: ContaFixaResumo[] = (existente?.itens ?? [])
+      .filter((item) => item.tipo === "CONTA")
+      .map((item) => ({
+        nome: item.nome,
+        valor: Number(item.valor),
+      }));
     const contasDepois: ContaFixaResumo[] = payload.itens
       .filter((item) => item.tipo === "CONTA")
       .map((item) => ({
@@ -399,6 +491,51 @@ export const salvarMes = async (payload: MesDTO): Promise<MesComItens> => {
         valor: Number(item.valor) || 0,
       }));
     const { adicionadas, removidas } = diffContasFixas(contasAntes, contasDepois);
+
+    const tipoPorFonteAntes = mapaTipoPorFonteDeItens(existente?.itens ?? []);
+    const idsFontePayload = [
+      ...new Set(
+        payload.itens
+          .map((item) => item.fonteRendaId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    const fontesPayload =
+      idsFontePayload.length > 0
+        ? await tx.fonteRenda.findMany({
+            where: { id: { in: idsFontePayload } },
+            select: { id: true, tipo: true },
+          })
+        : [];
+    const tipoPorFonteDepois: Record<string, TipoRenda> = {
+      ...tipoPorFonteAntes,
+      ...Object.fromEntries(fontesPayload.map((fonte) => [fonte.id, fonte.tipo])),
+    };
+
+    const ganhosAntes = ganhosRecorrentesDe(
+      (existente?.itens ?? []).map((item) => ({
+        tipo: item.tipo,
+        nome: item.nome,
+        valor: Number(item.valor),
+        papel: item.papel,
+        fonteRendaId: item.fonteRendaId,
+      })),
+      tipoPorFonteAntes,
+    );
+    const ganhosDepois = ganhosRecorrentesDe(
+      payload.itens.map((item) => ({
+        tipo: item.tipo,
+        nome: item.nome.trim() || "Sem nome",
+        valor: Number(item.valor) || 0,
+        papel: item.papel ?? null,
+        fonteRendaId: item.fonteRendaId ?? null,
+      })),
+      tipoPorFonteDepois,
+    );
+    const { adicionadas: ganhosAdd, removidas: ganhosRem } = diffGanhosRecorrentes(
+      ganhosAntes,
+      ganhosDepois,
+    );
 
     const mes = await tx.mesFinanceiro.upsert({
       where: { competencia: payload.competencia },
@@ -462,6 +599,7 @@ export const salvarMes = async (payload: MesDTO): Promise<MesComItens> => {
     }
 
     await cascatearContasFixasParaFrente(tx, payload.competencia, adicionadas, removidas);
+    await cascatearGanhosParaFrente(tx, payload.competencia, ganhosAdd, ganhosRem);
 
     return tx.mesFinanceiro.findUniqueOrThrow({
       where: { id: mes.id },
@@ -530,7 +668,8 @@ export const criarProximoMes = async (atual: string, copiarValoresDe?: unknown) 
         include: incluirItens,
       })
     : await obterOuCriarMes(proximo);
-  const mes = (await sincronizarFolhaDoMes(criado.id, { incluirNovasRendas: true })) ?? criado;
+  const mes =
+    (await sincronizarFolhaDoMes(criado.id, { incluirNovasRendas: !origem })) ?? criado;
 
   return { mes: mesParaDto(mes), criado: true };
 };
@@ -546,12 +685,18 @@ export const trazerValoresMesAnterior = async (competencia: string, copiarValore
   const tipos = tiposCopiaValidos(copiarValoresDe);
   const destino = mesParaDto(mes);
   const origem = mesParaDto(anterior);
+  const tipoPorFonteId = {
+    ...mapaTipoPorFonteDeItens(mes.itens),
+    ...mapaTipoPorFonteDeItens(anterior.itens),
+  };
   return salvarMes({
     ...destino,
-    itens: aplicarValoresDoMesAnterior(destino.itens, origem.itens, tipos).map((item) => ({
-      ...item,
-      pago: Boolean(item.pago),
-    })),
+    itens: aplicarValoresDoMesAnterior(destino.itens, origem.itens, tipos, tipoPorFonteId).map(
+      (item) => ({
+        ...item,
+        pago: Boolean(item.pago),
+      }),
+    ),
   });
 };
 

@@ -1,3 +1,4 @@
+import type { TipoRenda } from "./renda";
 import { TIPOS_ITEM, type PapelExtra, type TipoItem } from "./tipos";
 
 export type ItemClonavel = {
@@ -9,6 +10,38 @@ export type ItemClonavel = {
   pago: boolean;
   fonteRendaId?: string | null;
   contaAnualId?: string | null;
+};
+
+/**
+ * Como cada ganho se comporta ao abrir/cascatear mês:
+ * - salario: estrutura + valor se repetem; add/remove propaga
+ * - pontual (bico/venda): não vai para o próximo mês
+ * - vale (VA/VT): estrutura se repete com valor 0; add/remove propaga
+ * - outro: segue a regra genérica do tipo de item
+ */
+export type RegraCopiaGanho = "salario" | "pontual" | "vale" | "outro";
+
+export const regraCopiaGanho = (
+  item: Pick<ItemClonavel, "tipo" | "papel" | "fonteRendaId">,
+  tipoFonte?: TipoRenda | null,
+): RegraCopiaGanho => {
+  if (item.tipo === "SALDO") {
+    if (tipoFonte === "BICO" || tipoFonte === "VENDA") return "pontual";
+    return "salario";
+  }
+  if (item.tipo === "EXTRA") {
+    if (item.papel === "VALE_ALIMENTACAO" || item.papel === "VALE_TRANSPORTE") return "vale";
+    return "outro";
+  }
+  return "outro";
+};
+
+export const tipoFonteDoItem = (
+  item: Pick<ItemClonavel, "fonteRendaId">,
+  tipoPorFonteId?: Record<string, TipoRenda>,
+): TipoRenda | null => {
+  if (!item.fonteRendaId || !tipoPorFonteId) return null;
+  return tipoPorFonteId[item.fonteRendaId] ?? null;
 };
 
 /** Linha de saldo criada ao confirmar a sobra do mês anterior; nunca é copiada adiante. */
@@ -118,29 +151,83 @@ export const tiposCopiaValidos = (tipos: unknown): TipoItem[] => {
   return TIPOS_ITEM.filter((tipo) => tipos.includes(tipo));
 };
 
+export type GanhoRecorrenteResumo = {
+  nome: string;
+  valor: number;
+  tipo: TipoItem;
+  papel: PapelExtra | null;
+  fonteRendaId: string | null;
+  regra: "salario" | "vale";
+};
+
+export const chaveGanhoRecorrente = (item: Pick<GanhoRecorrenteResumo, "tipo" | "papel" | "nome">) =>
+  `${item.tipo}:${item.papel ?? ""}:${nomeChave(item.nome)}`;
+
+export const diffGanhosRecorrentes = (
+  antes: GanhoRecorrenteResumo[],
+  depois: GanhoRecorrenteResumo[],
+): { adicionadas: GanhoRecorrenteResumo[]; removidas: GanhoRecorrenteResumo[] } => {
+  const mapaDepois = new Map(depois.map((item) => [chaveGanhoRecorrente(item), item]));
+  const mapaAntes = new Map(antes.map((item) => [chaveGanhoRecorrente(item), item]));
+
+  const adicionadas: GanhoRecorrenteResumo[] = [];
+  for (const item of depois) {
+    if (mapaAntes.has(chaveGanhoRecorrente(item))) continue;
+    adicionadas.push(item);
+  }
+
+  const removidas: GanhoRecorrenteResumo[] = [];
+  for (const item of antes) {
+    if (mapaDepois.has(chaveGanhoRecorrente(item))) continue;
+    removidas.push(item);
+  }
+
+  return { adicionadas, removidas };
+};
+
+/** Valor ao clonar: salário copia; vale sempre 0; pontual não chega aqui. */
+const valorAoClonarGanho = (
+  item: ItemClonavel,
+  regra: RegraCopiaGanho,
+  copiarValorDoTipo: boolean,
+): number => {
+  if (regra === "vale") return 0;
+  if (regra === "salario") return copiarValorDoTipo ? Number(item.valor) || 0 : 0;
+  return copiarValorDoTipo ? Number(item.valor) || 0 : 0;
+};
+
 export const clonarItensParaNovoMes = (
   origem: ItemClonavel[],
   copiarValoresDe: TipoItem[] = ["CONTA"],
+  tipoPorFonteId?: Record<string, TipoRenda>,
 ): ItemClonavel[] => {
   const tipos = new Set(copiarValoresDe);
   return origem
     .filter((item) => item.tipo !== "ANUAL" && !ehSobraAnterior(item))
-    .map((item, ordem) => ({
-      tipo: item.tipo,
-      nome: item.nome,
-      valor: tipos.has(item.tipo) ? Number(item.valor) || 0 : 0,
-      papel: item.papel ?? null,
-      ordem: item.ordem ?? ordem,
-      pago: false,
-      fonteRendaId: item.fonteRendaId ?? null,
-      contaAnualId: null,
-    }));
+    .filter((item) => {
+      const regra = regraCopiaGanho(item, tipoFonteDoItem(item, tipoPorFonteId));
+      return regra !== "pontual";
+    })
+    .map((item, ordem) => {
+      const regra = regraCopiaGanho(item, tipoFonteDoItem(item, tipoPorFonteId));
+      return {
+        tipo: item.tipo,
+        nome: item.nome,
+        valor: valorAoClonarGanho(item, regra, tipos.has(item.tipo)),
+        papel: item.papel ?? null,
+        ordem: item.ordem ?? ordem,
+        pago: false,
+        fonteRendaId: item.fonteRendaId ?? null,
+        contaAnualId: null,
+      };
+    });
 };
 
 export const aplicarValoresDoMesAnterior = (
   destino: ItemClonavel[],
   origem: ItemClonavel[],
   copiarValoresDe: TipoItem[],
+  tipoPorFonteId?: Record<string, TipoRenda>,
 ): ItemClonavel[] => {
   if (copiarValoresDe.length === 0) return destino.map((item, ordem) => ({ ...item, ordem }));
 
@@ -151,7 +238,10 @@ export const aplicarValoresDoMesAnterior = (
   for (const tipo of TIPOS_ITEM) {
     if (!tipos.has(tipo)) continue;
     const doDestino = destino.filter((item) => item.tipo === tipo);
-    const daOrigem = origem.filter((item) => item.tipo === tipo);
+    const daOrigem = origem.filter((item) => {
+      if (item.tipo !== tipo) return false;
+      return regraCopiaGanho(item, tipoFonteDoItem(item, tipoPorFonteId)) !== "pontual";
+    });
     const usados = new Set<number>();
 
     for (const atual of doDestino) {
@@ -161,9 +251,10 @@ export const aplicarValoresDoMesAnterior = (
       if (idx >= 0) {
         usados.add(idx);
         const copiado = daOrigem[idx];
+        const regra = regraCopiaGanho(copiado, tipoFonteDoItem(copiado, tipoPorFonteId));
         resultado.push({
           ...atual,
-          valor: Number(copiado.valor) || 0,
+          valor: regra === "vale" ? 0 : Number(copiado.valor) || 0,
           papel: tipo === "EXTRA" ? (copiado.papel ?? atual.papel ?? null) : atual.papel,
           fonteRendaId: atual.fonteRendaId ?? copiado.fonteRendaId ?? null,
         });
@@ -174,10 +265,11 @@ export const aplicarValoresDoMesAnterior = (
 
     daOrigem.forEach((item, i) => {
       if (usados.has(i)) return;
+      const regra = regraCopiaGanho(item, tipoFonteDoItem(item, tipoPorFonteId));
       resultado.push({
         tipo: item.tipo,
         nome: item.nome,
-        valor: Number(item.valor) || 0,
+        valor: regra === "vale" ? 0 : Number(item.valor) || 0,
         papel: item.papel ?? null,
         ordem: resultado.length,
         pago: false,
@@ -187,4 +279,38 @@ export const aplicarValoresDoMesAnterior = (
   }
 
   return resultado.map((item, ordem) => ({ ...item, ordem }));
+};
+
+/** Extrai salário e vales (recorrentes) para diff/cascade. */
+export const ganhosRecorrentesDe = (
+  itens: Array<Pick<ItemClonavel, "tipo" | "nome" | "valor" | "papel" | "fonteRendaId">>,
+  tipoPorFonteId?: Record<string, TipoRenda>,
+): GanhoRecorrenteResumo[] => {
+  const resultado: GanhoRecorrenteResumo[] = [];
+  for (const item of itens) {
+    const regra = regraCopiaGanho(item, tipoFonteDoItem(item, tipoPorFonteId));
+    if (regra !== "salario" && regra !== "vale") continue;
+    if (ehSobraAnterior({ tipo: item.tipo, nome: item.nome })) continue;
+    resultado.push({
+      nome: item.nome.trim() || "Sem nome",
+      valor: Number(item.valor) || 0,
+      tipo: item.tipo,
+      papel: item.papel ?? null,
+      fonteRendaId: item.fonteRendaId ?? null,
+      regra,
+    });
+  }
+  return resultado;
+};
+
+export const mapaTipoPorFonteDeItens = (
+  itens: Array<{ fonteRendaId?: string | null; fonteRenda?: { tipo: TipoRenda } | null }>,
+): Record<string, TipoRenda> => {
+  const mapa: Record<string, TipoRenda> = {};
+  for (const item of itens) {
+    if (item.fonteRendaId && item.fonteRenda?.tipo) {
+      mapa[item.fonteRendaId] = item.fonteRenda.tipo;
+    }
+  }
+  return mapa;
 };

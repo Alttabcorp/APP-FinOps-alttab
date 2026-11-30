@@ -275,7 +275,10 @@ const aplicarFonteNoMes = async (
     }
     return;
   }
-  if (!incluirNovas) return;
+  // Bico/venda: slot zerado todo mês. Salário/vale só entram por clone ou cascade
+  // (remoção no mês anterior não deve voltar via sync de fontes).
+  const slotPontualZerado = fonte.tipo === "BICO" || fonte.tipo === "VENDA";
+  if (!incluirNovas && !slotPontualZerado) return;
   const criado = await prisma.itemFinanceiro.create({
     data: {
       mesId: mes.id,

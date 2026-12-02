@@ -69,7 +69,7 @@ export const garantirRendasPadrao = async () => {
   await garantirFontePorTipo("VENDA", "Vendas");
 };
 
-/** Garante uma fonte pontual (bico/venda) para marcar entradas que não sobem o teto. */
+/** Garante a fonte pontual no catálogo (tipo ao lançar). Sem slot vazio nos meses. */
 const garantirFontePorTipo = async (tipo: "BICO" | "VENDA", nomePadrao: string) => {
   const existente = await prisma.fonteRenda.findFirst({
     where: { tipo },
@@ -77,7 +77,7 @@ const garantirFontePorTipo = async (tipo: "BICO" | "VENDA", nomePadrao: string) 
   });
   if (existente) return existente;
   const ultima = await prisma.fonteRenda.findFirst({ orderBy: { ordem: "desc" } });
-  const criada = await prisma.fonteRenda.create({
+  return prisma.fonteRenda.create({
     data: {
       nome: nomePadrao,
       tipo,
@@ -86,8 +86,6 @@ const garantirFontePorTipo = async (tipo: "BICO" | "VENDA", nomePadrao: string) 
       atualizadoEm: new Date(),
     },
   });
-  await adicionarFonteAosMesesAbertos(criada);
-  return criada;
 };
 
 const garantirFonteRendimento = async (nome: string, trecho: string) => {
@@ -275,10 +273,10 @@ const aplicarFonteNoMes = async (
     }
     return;
   }
-  // Bico/venda: slot zerado todo mês. Salário/vale só entram por clone ou cascade
-  // (remoção no mês anterior não deve voltar via sync de fontes).
-  const slotPontualZerado = fonte.tipo === "BICO" || fonte.tipo === "VENDA";
-  if (!incluirNovas && !slotPontualZerado) return;
+  // Bico/venda são pontuais: só entram quando a pessoa lança. Sync não recria após remover.
+  if (fonte.tipo === "BICO" || fonte.tipo === "VENDA") return;
+  // Salário/vale: só no mês novo (clone/cascade cobrem o resto).
+  if (!incluirNovas) return;
   const criado = await prisma.itemFinanceiro.create({
     data: {
       mesId: mes.id,
@@ -295,6 +293,8 @@ const aplicarFonteNoMes = async (
 };
 
 const adicionarFonteAosMesesAbertos = async (fonte: FonteRenda) => {
+  // Bico/venda: catálogo só para classificar o lançamento; sem linha vazia no mês.
+  if (fonte.tipo === "BICO" || fonte.tipo === "VENDA") return;
   const meses = await prisma.mesFinanceiro.findMany({
     where: { fechado: false },
     include: { itens: { orderBy: { ordem: "asc" } } },

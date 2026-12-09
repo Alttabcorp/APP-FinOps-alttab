@@ -73,7 +73,15 @@ type LinhaAporte = {
   feito: boolean;
 };
 
-type Linha = LinhaConta | LinhaReposicao | LinhaAporte;
+type LinhaCartao = {
+  tipo: "cartao";
+  id: string;
+  rotulo: string;
+  valor: number;
+  feito: boolean;
+};
+
+type Linha = LinhaConta | LinhaReposicao | LinhaAporte | LinhaCartao;
 
 const TEM = (valor: number) => Math.abs(valor) >= 0.005;
 
@@ -144,7 +152,19 @@ export function PainelInicio({
       feito: Boolean(mes.depositos[item.campo]),
     }));
 
-  const linhas: Linha[] = [...linhasReposicao, ...linhasConta, ...linhasAporte];
+  const linhasCartao: LinhaCartao[] = TEM(faturaCartao)
+    ? [
+        {
+          tipo: "cartao",
+          id: "cartao",
+          rotulo: "Fatura do cartão",
+          valor: faturaCartao,
+          feito: Boolean(mes.depositos.cartao),
+        },
+      ]
+    : [];
+
+  const linhas: Linha[] = [...linhasReposicao, ...linhasConta, ...linhasCartao, ...linhasAporte];
   const feitos = linhas.filter((linha) => linha.feito).length;
 
   const gravarItem = (indice: number, patch: Partial<ItemDTO>) => {
@@ -165,7 +185,7 @@ export function PainelInicio({
     });
   };
 
-  const alternarDeposito = (campo: CampoDeposito, feito: boolean) => {
+  const alternarDeposito = (campo: CampoDeposito | "cartao", feito: boolean) => {
     if (mes.fechado) return;
     setErro("");
     const anterior = mes;
@@ -193,6 +213,10 @@ export function PainelInicio({
     }
     if (linha.tipo === "aporte") {
       alternarDeposito(linha.campo, feito);
+      return;
+    }
+    if (linha.tipo === "cartao") {
+      alternarDeposito("cartao", feito);
       return;
     }
     if (feito) {
@@ -372,8 +396,8 @@ export function PainelInicio({
           </div>
         </header>
         <p className="mt-1 text-xs text-mute">
-          Contas, depósitos nas caixinhas e reposição de saques. Reposição sai só do dinheiro (não cartão /
-          não vale).
+          Contas, fatura do cartão, depósitos nas caixinhas e reposição de saques. Reposição sai só do
+          dinheiro (não cartão / não vale).
         </p>
         {erro ? (
           <p className="mt-2 text-sm text-outflow" role="alert">
@@ -414,6 +438,9 @@ export function PainelInicio({
                       ) : null}
                       {linha.tipo === "aporte" ? (
                         <span className="block text-xs text-mute">Depositar na caixinha</span>
+                      ) : null}
+                      {linha.tipo === "cartao" ? (
+                        <span className="block text-xs text-mute">Marcar fatura paga</span>
                       ) : null}
                       {linha.tipo === "conta" && linha.feito && linha.meioPagamento ? (
                         <span className="block text-xs text-mute">

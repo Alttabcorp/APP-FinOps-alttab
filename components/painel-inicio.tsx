@@ -11,7 +11,7 @@ import { BotaoEntrada } from "@/components/botao-entrada";
 import { BotaoFlutuante } from "@/components/botao-flutuante";
 import { ModalConfirmarReposicao } from "@/components/modal-confirmar-reposicao";
 import { ModalMeioPagamentoConta } from "@/components/modal-meio-pagamento-conta";
-import { salvarMesAction } from "@/app/actions/mes";
+import { marcarDepositoAction, salvarMesAction } from "@/app/actions/mes";
 import { ehContaRecorrente } from "@/lib/application/checklist";
 import type { ItemDTO, MesDTO } from "@/lib/application/mes-mapper";
 import type { LinhaReposicaoInicio } from "@/lib/domain/financeiro/reposicao-inicio";
@@ -20,7 +20,14 @@ import {
   ROTULOS_MEIO_PAGAMENTO_CONTA,
   type MeioPagamentoConta,
 } from "@/lib/domain/financeiro/meio-pagamento-conta";
+import type { CampoDeposito } from "@/lib/domain/financeiro/transferencia";
 import { formatarMoeda, formatarPercentual } from "@/lib/formatacao";
+
+type AporteInicio = {
+  campo: CampoDeposito;
+  rotulo: string;
+  valor: number;
+};
 
 type Props = {
   competencia: string;
@@ -34,6 +41,7 @@ type Props = {
   poupancaSugerida: number;
   contas: { id: string; nome: string }[];
   reposicoes: LinhaReposicaoInicio[];
+  aportes: AporteInicio[];
   meta: { nome: string; saldo: number; objetivo: number };
 };
 
@@ -56,7 +64,16 @@ type LinhaReposicao = {
   caixinha: string;
 };
 
-type Linha = LinhaConta | LinhaReposicao;
+type LinhaAporte = {
+  tipo: "aporte";
+  id: string;
+  campo: CampoDeposito;
+  rotulo: string;
+  valor: number;
+  feito: boolean;
+};
+
+type Linha = LinhaConta | LinhaReposicao | LinhaAporte;
 
 const TEM = (valor: number) => Math.abs(valor) >= 0.005;
 
@@ -72,6 +89,7 @@ export function PainelInicio({
   poupancaSugerida,
   contas: caixinhas,
   reposicoes: reposicoesIniciais,
+  aportes,
   meta,
 }: Props) {
   const router = useRouter();
@@ -115,7 +133,18 @@ export function PainelInicio({
     caixinha: linha.caixinha,
   }));
 
-  const linhas: Linha[] = [...linhasReposicao, ...linhasConta];
+  const linhasAporte: LinhaAporte[] = aportes
+    .filter((item) => TEM(item.valor))
+    .map((item) => ({
+      tipo: "aporte" as const,
+      id: `aporte:${item.campo}`,
+      campo: item.campo,
+      rotulo: item.rotulo,
+      valor: item.valor,
+      feito: Boolean(mes.depositos[item.campo]),
+    }));
+
+  const linhas: Linha[] = [...linhasReposicao, ...linhasConta, ...linhasAporte];
   const feitos = linhas.filter((linha) => linha.feito).length;
 
   const gravarItem = (indice: number, patch: Partial<ItemDTO>) => {
@@ -136,6 +165,22 @@ export function PainelInicio({
     });
   };
 
+  const alternarDeposito = (campo: CampoDeposito, feito: boolean) => {
+    if (mes.fechado) return;
+    setErro("");
+    const anterior = mes;
+    setMes({ ...mes, depositos: { ...mes.depositos, [campo]: feito } });
+    startTransition(async () => {
+      const resposta = await marcarDepositoAction(competencia, campo, feito);
+      if (!resposta.ok) {
+        setMes(anterior);
+        setErro(resposta.erro);
+        return;
+      }
+      router.refresh();
+    });
+  };
+
   const pedirOuDesmarcar = (linha: Linha, feito: boolean) => {
     if (mes.fechado) return;
     if (linha.tipo === "reposicao") {
@@ -144,6 +189,10 @@ export function PainelInicio({
         return;
       }
       desmarcarReposicao(linha);
+      return;
+    }
+    if (linha.tipo === "aporte") {
+      alternarDeposito(linha.campo, feito);
       return;
     }
     if (feito) {
@@ -323,8 +372,8 @@ export function PainelInicio({
           </div>
         </header>
         <p className="mt-1 text-xs text-mute">
-          Contas do mês e reposição de saques das caixinhas. Reposição sai só do dinheiro (não cartão / não
-          vale).
+          Contas, depósitos nas caixinhas e reposição de saques. Reposição sai só do dinheiro (não cartão /
+          não vale).
         </p>
         {erro ? (
           <p className="mt-2 text-sm text-outflow" role="alert">
@@ -333,7 +382,7 @@ export function PainelInicio({
         ) : null}
         {linhas.length === 0 ? (
           <p className="mt-4 text-sm text-mute">
-            Nenhuma conta nem reposição neste mês. Cadastre contas em Gastos ou retire de uma caixinha em
+            Nada a marcar neste mês. Cadastre contas em Gastos, ajuste aportes ou retire de uma caixinha em
             Objetivos.
           </p>
         ) : (
@@ -362,6 +411,9 @@ export function PainelInicio({
                         <span className="block text-xs text-mute">
                           Dinheiro · {linha.caixinha}
                         </span>
+                      ) : null}
+                      {linha.tipo === "aporte" ? (
+                        <span className="block text-xs text-mute">Depositar na caixinha</span>
                       ) : null}
                       {linha.tipo === "conta" && linha.feito && linha.meioPagamento ? (
                         <span className="block text-xs text-mute">

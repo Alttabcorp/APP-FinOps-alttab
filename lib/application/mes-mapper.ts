@@ -7,6 +7,7 @@ import type {
   TipoRenda,
 } from "@prisma/client";
 import { calcularMes } from "@/lib/domain/financeiro/calcular-mes";
+import { aplicarFaturaInformada } from "@/lib/domain/financeiro/fatura-informada";
 import type { CampoMarca } from "@/lib/domain/financeiro/transferencia";
 import type { EntradaMes, ItemFinanceiro, ResultadoMes } from "@/lib/domain/financeiro/tipos";
 
@@ -56,6 +57,8 @@ export type MesDTO = {
   fechadoEm: string | null;
   depositos: Record<CampoMarca, boolean>;
   sobraAnteriorConfirmada: boolean;
+  /** Fatura conferida. Nulo usa a soma dos lançamentos. */
+  faturaInformada: number | null;
 };
 
 const decimalParaNumero = (valor: { toString(): string } | number) => Number(valor);
@@ -146,6 +149,7 @@ export const mesParaDto = (mes: MesComItens): MesDTO => ({
     meta: Boolean(mes.metaDepositado),
     cartao: Boolean(mes.cartaoPago),
   },
+  faturaInformada: mes.faturaInformada == null ? null : decimalParaNumero(mes.faturaInformada),
 });
 
 export const calcularMesPersistido = (
@@ -170,5 +174,8 @@ export const calcularMesPersistido = (
       cartao: atual + cartaoAvulsoExtra,
     };
   }
-  return calcularMes(entrada);
+  return aplicarFaturaInformada(
+    calcularMes(entrada),
+    mes.faturaInformada == null ? null : decimalParaNumero(mes.faturaInformada),
+  );
 };

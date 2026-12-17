@@ -25,10 +25,7 @@ export default async function PaginaObjetivos() {
     ? folha.resultado.gastoMensal +
       gastoReal(folha.resultado.despesasVariaveis.feira) +
       gastoReal(folha.resultado.despesasVariaveis.gasolina) +
-      folha.faturaCartao +
-      folha.cartaoFixo +
-      (folha.faturaAvulsosCompra ?? 0) +
-      folha.dto.cartaoReal
+      folha.resultado.despesasVariaveis.cartao.fatura
     : 0;
   const daCasa = anuais.filter((conta) => conta.lado === "CASA");
   const totalAnual = daCasa.reduce((acc, conta) => acc + conta.valor, 0);

@@ -8,6 +8,7 @@ import {
   definirMesFechado,
   marcarDeposito,
   obterOuCriarMes,
+  salvarFaturaInformada,
   salvarMes,
   trazerValoresMesAnterior,
 } from "@/lib/application/mes-service";
@@ -32,6 +33,8 @@ const revalidarMes = (competencia: string) => {
   revalidatePath("/investimentos");
   revalidatePath("/");
   revalidatePath("/objetivos");
+  revalidatePath("/despesas");
+  revalidatePath("/ganhos");
 };
 
 export async function salvarMesAction(payload: MesDTO): Promise<AcaoMesResultado> {
@@ -84,6 +87,19 @@ export async function definirMesFechadoAction(
 }
 
 export type AcaoDepositoResultado = { ok: true } | { ok: false; erro: string };
+
+export async function salvarFaturaInformadaAction(
+  competencia: string,
+  valor: number | null,
+): Promise<AcaoMesResultado> {
+  try {
+    const mes = await salvarFaturaInformada(competencia, valor);
+    revalidarMes(competencia);
+    return { ok: true, mes: mesParaDto(mes) };
+  } catch (erro) {
+    return falha(erro, "Não foi possível salvar o valor da fatura.");
+  }
+}
 
 export async function marcarDepositoAction(
   competencia: string,

@@ -274,6 +274,21 @@ const contaDoDeposito = async (tx: Prisma.TransactionClient, campo: keyof typeof
  * Marca o depósito como feito e credita o valor no saldo da conta de destino.
  * Ao desmarcar, devolve exatamente o que foi creditado.
  */
+/** Grava o valor conferido da fatura. Nulo volta a usar a soma dos lançamentos. */
+export const salvarFaturaInformada = async (competencia: string, valor: number | null) => {
+  if (!isCompetencia(competencia)) throw new Error("Competência inválida. Use o formato AAAA-MM.");
+  const mes = await buscarMes(competencia);
+  if (!mes) throw new Error("Mês não encontrado.");
+  garantirMesAberto(mes);
+  const informada =
+    valor == null || !Number.isFinite(valor) ? null : Math.max(0, Math.round(valor * 100) / 100);
+  return prisma.mesFinanceiro.update({
+    where: { id: mes.id },
+    data: { faturaInformada: informada },
+    include: incluirItens,
+  });
+};
+
 export const marcarDeposito = async (
   competencia: string,
   campo: keyof typeof CAMPOS_DEPOSITO_MES,

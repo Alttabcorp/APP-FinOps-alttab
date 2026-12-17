@@ -29,8 +29,7 @@ export default async function PaginaInicial({ searchParams }: Props) {
   const { resultado, dto } = folha;
   const inv = resultado.investimentos;
   const contas = folha.contas;
-  const fatura =
-    folha.faturaCartao + folha.cartaoFixo + dto.cartaoReal + (folha.faturaAvulsosCompra ?? 0);
+  const fatura = resultado.despesasVariaveis.cartao.fatura;
 
   return (
     <main id="conteudo">

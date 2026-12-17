@@ -12,7 +12,7 @@ import {
   salvarDiaFechamentoAction,
   salvarDiaPagamentoAction,
 } from "@/app/actions/lancamento";
-import { marcarDepositoAction } from "@/app/actions/mes";
+import { marcarDepositoAction, salvarFaturaInformadaAction } from "@/app/actions/mes";
 import { CampoTexto } from "@/components/campo";
 import { CampoMoeda } from "@/components/campo-moeda";
 import { CampoPassos } from "@/components/campo-passos";
@@ -22,6 +22,7 @@ import type { CompraCartaoDTO, RecorrenteCartaoDTO } from "@/lib/application/car
 import type { LancamentoDTO } from "@/lib/application/lancamento-service";
 import type { MesDTO } from "@/lib/application/mes-mapper";
 import { avulsosCompraDoMes, parcelasDoMes, somarRecorrentes } from "@/lib/domain/financeiro/cartao";
+import { conciliarFatura } from "@/lib/domain/financeiro/fatura-informada";
 import { avancarCompetencia, formatarCompetencia, formatarNomeMes } from "@/lib/domain/financeiro/competencia";
 import { formatarMoeda } from "@/lib/formatacao";
 import { isAbaCartao, type AbaCartao } from "@/lib/ui/abas";
@@ -76,6 +77,8 @@ export function PainelCartaoPagina({
   const [pagamento, setPagamento] = useState(diaPagamento);
   const [erro, setErro] = useState("");
   const [status, setStatus] = useState("");
+  const [ajustarAberto, setAjustarAberto] = useState(false);
+  const [faturaRascunho, setFaturaRascunho] = useState(0);
 
   useEffect(() => setAba(abaInicial), [abaInicial]);
 
@@ -97,7 +100,10 @@ export function PainelCartaoPagina({
   const totalAvulsosCompra = avulsosCompra.reduce((acc, item) => acc + item.valor, 0);
   const totalAvulsos = mes.cartaoReal + totalAvulsosCompra;
   const totalFixos = somarRecorrentes(recorrentes);
-  const fatura = totalParcelas + totalFixos + totalAvulsos;
+  const faturaCadastrada = totalParcelas + totalFixos + totalAvulsos;
+  const conciliacao = conciliarFatura(faturaCadastrada, mes.faturaInformada);
+  const fatura = conciliacao.final;
+  const previa = conciliarFatura(faturaCadastrada, faturaRascunho);
   const estoura = teto > 0 ? fatura > teto + 0.005 : fatura > 0.005;
   const percentual = teto > 0 ? Math.min(100, (fatura / teto) * 100) : fatura > 0 ? 100 : 0;
   const pago = Boolean(mes.depositos?.cartao);
@@ -150,6 +156,40 @@ export function PainelCartaoPagina({
         setStatus(`Fatura vence no dia ${dia}.`);
         router.refresh();
       } else setErro(resposta.erro);
+    });
+  };
+
+  const abrirAjuste = () => {
+    setErro("");
+    setFaturaRascunho(fatura);
+    setAjustarAberto(true);
+  };
+
+  const salvarFatura = () => {
+    setErro("");
+    startTransition(async () => {
+      const resposta = await salvarFaturaInformadaAction(competencia, faturaRascunho);
+      if (!resposta.ok) {
+        setErro(resposta.erro);
+        return;
+      }
+      setAjustarAberto(false);
+      setStatus("Valor da fatura atualizado.");
+      router.refresh();
+    });
+  };
+
+  const limparFatura = () => {
+    setErro("");
+    startTransition(async () => {
+      const resposta = await salvarFaturaInformadaAction(competencia, null);
+      if (!resposta.ok) {
+        setErro(resposta.erro);
+        return;
+      }
+      setAjustarAberto(false);
+      setStatus("A fatura voltou para a soma dos lançamentos.");
+      router.refresh();
     });
   };
 
@@ -245,7 +285,23 @@ export function PainelCartaoPagina({
         <div className="resumo-celula is-principal">
           <p className="kpi-rotulo">Fatura do mês</p>
           <p className={`amount resumo-valor ${estoura ? "text-outflow" : ""}`}>{formatarMoeda(fatura)}</p>
-          <p className="text-xs text-mute">Fixos + parcelas + avulso</p>
+          {conciliacao.ajustada ? (
+            <p className="text-xs text-mute">
+              Cadastrado {formatarMoeda(conciliacao.cadastrada)}
+              {conciliacao.esquecido > 0.005
+                ? ` · faltou cadastrar ${formatarMoeda(conciliacao.esquecido)}`
+                : conciliacao.esquecido < -0.005
+                  ? ` · cadastrou ${formatarMoeda(Math.abs(conciliacao.esquecido))} a mais`
+                  : " · bate com o cadastrado"}
+            </p>
+          ) : (
+            <p className="text-xs text-mute">Fixos + parcelas + avulso</p>
+          )}
+          {fechado ? null : (
+            <button type="button" className="btn mt-2 text-xs" onClick={abrirAjuste}>
+              Editar valor da fatura
+            </button>
+          )}
         </div>
         <div className="resumo-celula">
           <p className="kpi-rotulo">Teto do cartão</p>
@@ -455,6 +511,50 @@ export function PainelCartaoPagina({
           ]}
         />
       )}
+
+      <Modal
+        aberto={ajustarAberto}
+        titulo="Valor da fatura"
+        descricao="Esse é o valor final, o que aparece no início. A diferença para o cadastrado é o que faltou lançar."
+        onClose={() => setAjustarAberto(false)}
+      >
+        <form
+          className="grid gap-3"
+          onSubmit={(evento) => {
+            evento.preventDefault();
+            salvarFatura();
+          }}
+        >
+          <p className="text-sm text-mute">Cadastrado no app: {formatarMoeda(faturaCadastrada)}</p>
+          <CampoMoeda
+            id="fatura-informada"
+            label="Valor da fatura"
+            value={faturaRascunho}
+            onChange={setFaturaRascunho}
+            autoFocus
+          />
+          <p className="text-sm">
+            {previa.esquecido > 0.005
+              ? `Faltou cadastrar ${formatarMoeda(previa.esquecido)}.`
+              : previa.esquecido < -0.005
+                ? `Cadastrou ${formatarMoeda(Math.abs(previa.esquecido))} a mais.`
+                : "Bate com o cadastrado."}
+          </p>
+          {erro ? (
+            <p className="text-sm text-outflow" role="alert">
+              {erro}
+            </p>
+          ) : null}
+          <button type="submit" className="btn-primary" disabled={pendente}>
+            {pendente ? "Salvando…" : "Usar este valor"}
+          </button>
+          {conciliacao.ajustada ? (
+            <button type="button" className="btn" disabled={pendente} onClick={limparFatura}>
+              Voltar para a soma dos lançamentos
+            </button>
+          ) : null}
+        </form>
+      </Modal>
 
       <Modal
         aberto={avulsoAberto}

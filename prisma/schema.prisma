@@ -79,6 +79,8 @@ model MesFinanceiro {
   reservaDepositado    Boolean           @default(false)
   metaDepositado       Boolean           @default(false)
   cartaoPago           Boolean           @default(false)
+  /// Valor da fatura que a pessoa conferiu. Nulo = soma dos lançamentos.
+  faturaInformada      Decimal?          @db.Decimal(12, 2)
   poupancaCreditado    Decimal           @default(0) @db.Decimal(12, 2)
   fundoCreditado       Decimal           @default(0) @db.Decimal(12, 2)
   alttabCreditado      Decimal           @default(0) @db.Decimal(12, 2)

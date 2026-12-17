@@ -19,10 +19,6 @@ const nomeConta = (
   return contas.find((conta) => conta.finalidade === finalidade)?.nome ?? fallback;
 };
 
-/** Valor a depositar na checklist: real se já definido; senão a sugestão do mês. */
-const valorAporte = (par: { real: number; sugestao: number }) =>
-  par.real > 0.005 ? par.real : par.sugestao;
-
 export default async function PaginaInicial({ searchParams }: Props) {
   const { mes } = await searchParams;
   const competencia = mes && isCompetencia(mes) ? mes : competenciaAtual();
@@ -54,27 +50,27 @@ export default async function PaginaInicial({ searchParams }: Props) {
           {
             campo: "poupanca",
             rotulo: nomeConta(contas, "POUPANCA", "Poupança"),
-            valor: valorAporte(inv.poupanca),
+            valor: inv.poupanca.real,
           },
           {
             campo: "reserva",
             rotulo: nomeConta(contas, "RESERVA", "Reserva de emergência"),
-            valor: valorAporte(inv.reserva),
+            valor: inv.reserva.real,
           },
           {
             campo: "fundo",
             rotulo: nomeConta(contas, "INVESTIMENTO", "Fundo imobiliário"),
-            valor: valorAporte(inv.fundo),
+            valor: inv.fundo.real,
           },
           {
             campo: "alttab",
             rotulo: nomeConta(contas, "EMPRESA", "Empresa"),
-            valor: valorAporte(inv.alttab),
+            valor: inv.alttab.real,
           },
           {
             campo: "meta",
             rotulo: nomeConta(contas, "META", "Objetivo"),
-            valor: valorAporte(inv.meta),
+            valor: inv.meta.real,
           },
         ]}
         meta={
